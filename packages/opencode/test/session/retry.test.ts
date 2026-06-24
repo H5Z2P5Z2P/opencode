@@ -115,6 +115,36 @@ describe("session.retry.delay", () => {
       })
     }),
   )
+
+  it.instance("policy uses fixed delay for zhipuai coding plan", () =>
+    Effect.gen(function* () {
+      const sessionID = SessionID.make("session-retry-zhipu-test")
+      const error = apiError({ "retry-after-ms": "700000" })
+      const status = yield* SessionStatus.Service
+      const now = Date.now()
+
+      const step = yield* Schedule.toStepWithMetadata(
+        SessionRetry.policy({
+          provider: "zhipuai-coding-plan",
+          parse: Schema.decodeUnknownSync(SessionV1.APIError.Schema),
+          set: (info) =>
+            status.set(sessionID, {
+              type: "retry",
+              attempt: info.attempt,
+              message: info.message,
+              next: info.next,
+            }),
+        }),
+      )
+      yield* step(error)
+
+      const retry = yield* status.get(sessionID)
+      expect(retry?.type).toBe("retry")
+      if (retry?.type !== "retry") return
+      expect(retry.next - now).toBeGreaterThanOrEqual(SessionRetry.ZHIPUAI_CODING_PLAN_RETRY_DELAY)
+      expect(retry.next - now).toBeLessThanOrEqual(SessionRetry.ZHIPUAI_CODING_PLAN_RETRY_DELAY + 1000)
+    }),
+  )
 })
 
 describe("session.retry.retryable", () => {
