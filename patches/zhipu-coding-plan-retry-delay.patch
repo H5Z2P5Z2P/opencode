@@ -1,0 +1,65 @@
+diff --git a/packages/opencode/src/session/retry.ts b/packages/opencode/src/session/retry.ts
+index 4139665..6e109aa 100644
+--- a/packages/opencode/src/session/retry.ts
++++ b/packages/opencode/src/session/retry.ts
+@@ -27,6 +27,7 @@ export const RETRY_INITIAL_DELAY = 2000
+ export const RETRY_BACKOFF_FACTOR = 2
+ export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
+ export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
++export const ZHIPUAI_CODING_PLAN_RETRY_DELAY = 5000
+ 
+ function cap(ms: number) {
+   return Math.min(ms, RETRY_MAX_DELAY)
+@@ -184,7 +185,10 @@ export function policy(opts: {
+       const retry = retryable(error, opts.provider)
+       if (!retry) return Cause.done(meta.attempt)
+       return Effect.gen(function* () {
+-        const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
++        const wait =
++          opts.provider === "zhipuai-coding-plan"
++            ? ZHIPUAI_CODING_PLAN_RETRY_DELAY
++            : delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
+         const now = yield* Clock.currentTimeMillis
+         yield* opts.set({
+           attempt: meta.attempt,
+diff --git a/packages/opencode/test/session/retry.test.ts b/packages/opencode/test/session/retry.test.ts
+index e53a6c1..56ebd1c 100644
+--- a/packages/opencode/test/session/retry.test.ts
++++ b/packages/opencode/test/session/retry.test.ts
+@@ -115,6 +115,36 @@ describe("session.retry.delay", () => {
+       })
+     }),
+   )
++
++  it.instance("policy uses fixed delay for zhipuai coding plan", () =>
++    Effect.gen(function* () {
++      const sessionID = SessionID.make("session-retry-zhipu-test")
++      const error = apiError({ "retry-after-ms": "700000" })
++      const status = yield* SessionStatus.Service
++      const now = Date.now()
++
++      const step = yield* Schedule.toStepWithMetadata(
++        SessionRetry.policy({
++          provider: "zhipuai-coding-plan",
++          parse: Schema.decodeUnknownSync(SessionV1.APIError.Schema),
++          set: (info) =>
++            status.set(sessionID, {
++              type: "retry",
++              attempt: info.attempt,
++              message: info.message,
++              next: info.next,
++            }),
++        }),
++      )
++      yield* step(error)
++
++      const retry = yield* status.get(sessionID)
++      expect(retry?.type).toBe("retry")
++      if (retry?.type !== "retry") return
++      expect(retry.next - now).toBeGreaterThanOrEqual(SessionRetry.ZHIPUAI_CODING_PLAN_RETRY_DELAY)
++      expect(retry.next - now).toBeLessThanOrEqual(SessionRetry.ZHIPUAI_CODING_PLAN_RETRY_DELAY + 1000)
++    }),
++  )
+ })
+ 
+ describe("session.retry.retryable", () => {
